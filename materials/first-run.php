@@ -13,7 +13,7 @@ if ((int)$pdo->query('SELECT COUNT(*) FROM mat_users')->fetchColumn() > 0) {
 }
 
 $error = '';
-$f = ['full_name' => '', 'username' => '', 'job_title' => 'Rig Manager'];
+$f = ['full_name' => '', 'username' => '', 'job_title' => 'Rig Manager', 'email' => ''];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach ($f as $k => $_) $f[$k] = trim($_POST[$k] ?? '');
@@ -26,14 +26,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Full name and username are required.';
     } elseif (!preg_match('/^[A-Za-z0-9._-]{3,60}$/', $f['username'])) {
         $error = 'Username must be 3–60 characters: letters, numbers, dot, dash or underscore.';
+    } elseif ($f['email'] === '' || !filter_var($f['email'], FILTER_VALIDATE_EMAIL)) {
+        $error = 'Enter a valid email address. It is used to recover your username and password.';
     } elseif (strlen($pw) < 8) {
         $error = 'Password must be at least 8 characters.';
     } elseif ($pw !== $pw2) {
         $error = 'The two passwords do not match.';
     } else {
-        $pdo->prepare('INSERT INTO mat_users (username, full_name, job_title, password_hash, role, is_active, created_at)
-                       VALUES (:u, :n, :j, :h, :r, 1, :t)')
-            ->execute([':u' => $f['username'], ':n' => $f['full_name'], ':j' => $f['job_title'],
+        $pdo->prepare('INSERT INTO mat_users (username, full_name, job_title, email, password_hash, role, is_active, created_at)
+                       VALUES (:u, :n, :j, :e, :h, :r, 1, :t)')
+            ->execute([':u' => $f['username'], ':n' => $f['full_name'], ':j' => $f['job_title'], ':e' => $f['email'],
                        ':h' => password_hash($pw, PASSWORD_DEFAULT), ':r' => 'admin', ':t' => mat_now()]);
         $id = (int)$pdo->lastInsertId();
         mat_audit($pdo, $id, 'setup', 'First administrator created: ' . $f['username']);
@@ -63,6 +65,7 @@ mat_header('First-time setup');
     <label class="field"><span>Full name</span><input name="full_name" value="<?= e($f['full_name']) ?>" required></label>
     <label class="field"><span>Job title</span><input name="job_title" value="<?= e($f['job_title']) ?>"></label>
     <label class="field"><span>Username</span><input name="username" value="<?= e($f['username']) ?>" required autocapitalize="none"></label>
+    <label class="field"><span>Email (for account recovery)</span><input type="email" name="email" value="<?= e($f['email']) ?>" required></label>
     <div class="grid-2">
       <label class="field"><span>Password</span><input type="password" name="password" minlength="8" required></label>
       <label class="field"><span>Confirm password</span><input type="password" name="password2" minlength="8" required></label>

@@ -12,6 +12,14 @@ users. It only shares the `.env` database settings.
    as soon as one account exists, so do this right after deploying.
 4. Go to **Users & Access** and add warehouse managers, toolpushers and other staff.
 
+## Forgotten username or password
+- **Forgot username or password?** on the sign-in page emails the account's username and a one-time
+  reset link (valid 60 minutes) to the address on file. Users can enter either their username or their email.
+- This only works for accounts that have an email address. Users can add one under **My account**, and
+  administrators can set it under **Users & Access**. Administrators can also reset anyone's password there.
+- Set `APP_URL` (e.g. `https://www.example.com`) and `MAIL_FROM` (an address on your own domain) in `.env`,
+  so reset links always point at your site and emails aren't marked as spam.
+
 ## Access levels
 | Role | Can do |
 |---|---|

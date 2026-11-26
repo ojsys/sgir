@@ -5,7 +5,23 @@ require_once __DIR__ . '/includes/layout.php';
 $user = mat_require_login();
 $errors = [];
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+$st = $pdo->prepare('SELECT email FROM mat_users WHERE id = :id');
+$st->execute([':id' => $user['id']]);
+$email = (string)$st->fetchColumn();
+$emailErrors = [];
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'email') {
+    $newEmail = trim($_POST['email'] ?? '');
+    if (!mat_check_csrf()) $emailErrors[] = 'Your session expired. Please try again.';
+    elseif ($newEmail !== '' && !filter_var($newEmail, FILTER_VALIDATE_EMAIL)) $emailErrors[] = 'Email address looks incorrect.';
+    else {
+        $pdo->prepare('UPDATE mat_users SET email = :e WHERE id = :id')->execute([':e' => $newEmail, ':id' => $user['id']]);
+        mat_audit($pdo, (int)$user['id'], 'email_change', $newEmail === '' ? 'Removed own email' : 'Changed own email');
+        mat_flash('success', $newEmail === '' ? 'Your email address has been removed.' : 'Your email address has been saved.');
+        mat_redirect(MAT_URL . '/account.php');
+    }
+    $email = $newEmail;
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $cur = $_POST['current'] ?? '';
     $new = $_POST['new'] ?? '';
     $new2 = $_POST['new2'] ?? '';
@@ -32,10 +48,21 @@ mat_header('My account', 'account');
   <dl class="kv">
     <div><dt>Name</dt><dd><?= e($user['full_name']) ?></dd></div>
     <div><dt>Username</dt><dd class="mono"><?= e($user['username']) ?></dd></div>
+    <div><dt>Email</dt><dd><?= e($email ?: '—') ?></dd></div>
     <div><dt>Job title</dt><dd><?= e($user['job_title'] ?: '—') ?></dd></div>
     <div><dt>Access level</dt><dd><?= e(MAT_ROLES[$user['role']][0] ?? $user['role']) ?> <span class="muted small">— <?= e(MAT_ROLES[$user['role']][1] ?? '') ?></span></dd></div>
   </dl>
 </div>
+
+<form method="post" class="card form narrow">
+  <h3>Recovery email</h3>
+  <p class="muted small">If you forget your username or password, a reminder and reset link are sent here.<?= $email === '' ? ' <strong>Without one, only an administrator can get you back in.</strong>' : '' ?></p>
+  <?php if ($emailErrors): ?><div class="alert alert-error"><?= e(implode(' ', $emailErrors)) ?></div><?php endif; ?>
+  <?= mat_csrf_field() ?>
+  <input type="hidden" name="action" value="email">
+  <label class="field"><span>Email address</span><input type="email" name="email" value="<?= e($email) ?>"></label>
+  <div class="form-actions"><button class="btn btn-primary">Save email</button></div>
+</form>
 
 <form method="post" class="card form narrow">
   <h3>Change password</h3>

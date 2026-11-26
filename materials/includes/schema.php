@@ -4,7 +4,7 @@
  * SGIR Item Master as the opening stock. Safe to run repeatedly.
  */
 
-const MAT_SCHEMA_VERSION = 1;
+const MAT_SCHEMA_VERSION = 2;
 
 const MAT_DEFAULT_CATEGORIES = [
     ['SA', 'Stationery & Office Supplies',      1],
@@ -16,11 +16,17 @@ const MAT_DEFAULT_CATEGORIES = [
 
 function mat_ensure_schema(PDO $pdo): void
 {
+    $installed = true;
     try {
-        $pdo->query('SELECT 1 FROM mat_meta LIMIT 1');
-        return; // already installed
+        $v = (int)$pdo->query("SELECT v FROM mat_meta WHERE k = 'schema_version'")->fetchColumn();
     } catch (Throwable $e) {
-        // fall through and install
+        $installed = false; // fall through and install
+    }
+    if ($installed) {
+        if ($v < MAT_SCHEMA_VERSION) {
+            mat_upgrade_schema($pdo, $v);
+        }
+        return;
     }
 
     $sqlite = mat_is_sqlite($pdo);
@@ -128,6 +134,35 @@ function mat_ensure_schema(PDO $pdo): void
     }
 
     $pdo->prepare('INSERT INTO mat_meta (k, v) VALUES (:k, :v)')
+        ->execute([':k' => 'schema_version', ':v' => '1']);
+    mat_upgrade_schema($pdo, 1);
+}
+
+/** Apply schema changes made after version 1, in order */
+function mat_upgrade_schema(PDO $pdo, int $from): void
+{
+    $sqlite = mat_is_sqlite($pdo);
+    $pk   = $sqlite ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY';
+    $fk   = $sqlite ? 'INTEGER' : 'INT UNSIGNED';
+    $str  = fn(int $n) => $sqlite ? 'TEXT' : "VARCHAR($n)";
+    $dt   = $sqlite ? 'TEXT' : 'DATETIME';
+    $tail = $sqlite ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+
+    if ($from < 2) {
+        // Password reset links (only a SHA-256 hash of each token is stored)
+        $pdo->exec("CREATE TABLE IF NOT EXISTS mat_password_resets (
+            id $pk,
+            user_id $fk NOT NULL,
+            token_hash {$str(64)} NOT NULL UNIQUE,
+            expires_at $dt NOT NULL,
+            used_at $dt NULL,
+            ip {$str(45)} NOT NULL DEFAULT '',
+            created_at $dt NOT NULL
+        )$tail");
+        try { $pdo->exec('CREATE INDEX idx_mat_reset_user ON mat_password_resets (user_id)'); } catch (Throwable $e) {}
+    }
+
+    $pdo->prepare('UPDATE mat_meta SET v = :v WHERE k = :k')
         ->execute([':k' => 'schema_version', ':v' => (string)MAT_SCHEMA_VERSION]);
 }
 

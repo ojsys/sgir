@@ -62,6 +62,7 @@ mat_header('Sign in');
   </div>
 
   <?php if (isset($_GET['out'])): ?><div class="alert alert-success">You have signed out.</div><?php endif; ?>
+  <?php if (isset($_GET['reset'])): ?><div class="alert alert-success">Your password has been changed. Sign in with your new password.</div><?php endif; ?>
   <?php if (isset($_GET['disabled'])): ?><div class="alert alert-error">Your account was disabled or removed.</div><?php endif; ?>
   <?php if ($error): ?><div class="alert alert-error"><?= e($error) ?></div><?php endif; ?>
 
@@ -77,6 +78,7 @@ mat_header('Sign in');
     </label>
     <button class="btn btn-primary btn-block btn-lg" type="submit">Sign in</button>
   </form>
+  <p class="small center"><a href="<?= MAT_URL ?>/forgot.php">Forgot username or password?</a></p>
   <p class="muted small center">No account? Ask the rig administrator to add you.</p>
 </div>
 <?php mat_footer();
