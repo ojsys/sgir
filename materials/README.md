@@ -17,8 +17,12 @@ users. It only shares the `.env` database settings.
   reset link (valid 60 minutes) to the address on file. Users can enter either their username or their email.
 - This only works for accounts that have an email address. Users can add one under **My account**, and
   administrators can set it under **Users & Access**. Administrators can also reset anyone's password there.
-- Set `APP_URL` (e.g. `https://www.example.com`) and `MAIL_FROM` (an address on your own domain) in `.env`,
-  so reset links always point at your site and emails aren't marked as spam.
+- In `.env`, set `APP_URL` (e.g. `https://www.example.com`) so reset links always point at your site, and
+  `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` for a real mailbox on your domain
+  (Hostinger: `smtp.hostinger.com`, `465`, `ssl`). Without SMTP it falls back to PHP `mail()`, which many
+  hosts silently drop.
+- Every request is recorded in the Activity Log (`mat_audit_log`): `recovery_request` (sent),
+  `recovery_mail_failed` (with the mail server's error), or `recovery_skipped` (no email, disabled, or too soon).
 
 ## Access levels
 | Role | Can do |

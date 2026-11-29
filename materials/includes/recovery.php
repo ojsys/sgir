@@ -18,17 +18,115 @@ function mat_public_url(): string
     return $app !== '' ? $app . '/materials' : MAT_URL;
 }
 
-function mat_send_mail(string $to, string $subject, string $text): bool
+/**
+ * Send a plain-text email. Uses SMTP when SMTP_HOST is set in .env (recommended: hosts such as
+ * Hostinger drop PHP mail() unless the sender is a real mailbox), otherwise PHP mail().
+ * Returns '' on success or a short error description.
+ */
+function mat_send_mail(string $to, string $subject, string $text): string
 {
-    $from    = getenv('MAIL_FROM') ?: 'noreply@sgir.com';
-    $name    = str_replace(["\r", "\n", '"'], '', APP_NAME . ' Materials');
-    $headers = "MIME-Version: 1.0\r\n"
-             . "Content-Type: text/plain; charset=UTF-8\r\n"
-             . "From: \"{$name}\" <{$from}>\r\n"
-             . "X-Mailer: PHP/" . phpversion() . "\r\n";
-    $ok = @mail($to, '=?UTF-8?B?' . base64_encode($subject) . '?=', $text, $headers, '-f' . $from);
-    if (!$ok) error_log("Materials mail failed to: {$to}");
-    return $ok;
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $to)) {
+        return "invalid recipient address";
+    }
+    $smtpUser = (string)getenv('SMTP_USER');
+    // With SMTP the sender must be the mailbox we log in as, or hosts like Hostinger reject the message
+    $from     = (getenv('SMTP_HOST') && $smtpUser !== '') ? $smtpUser
+              : (getenv('MAIL_FROM') ?: 'noreply@' . mat_mail_domain());
+    $from     = preg_replace('/[\r\n<>"]/', '', $from);
+    $name     = str_replace(["\r", "\n", '"'], '', APP_NAME . ' Materials');
+    $subj     = '=?UTF-8?B?' . base64_encode($subject) . '?=';
+    $body     = chunk_split(base64_encode($text), 76, "\r\n");
+
+    $headers = [
+        'Date: ' . date('r'),
+        "From: \"{$name}\" <{$from}>",
+        "Message-ID: <" . bin2hex(random_bytes(12)) . '@' . mat_mail_domain() . '>',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+    ];
+
+    if (getenv('SMTP_HOST')) {
+        $err = mat_smtp_send($from, $to, array_merge($headers, ["To: <{$to}>", "Subject: {$subj}"]), $body);
+    } elseif (!function_exists('mail')) {
+        $err = 'PHP mail() is disabled on this server; set SMTP_* in .env';
+    } else {
+        $err = @mail($to, $subj, $body, implode("\r\n", $headers)) ? '' : 'PHP mail() returned false';
+    }
+    if ($err !== '') error_log("Materials mail to {$to} failed: {$err}");
+    return $err;
+}
+
+/** Domain used for Message-ID / fallback sender, from APP_URL or the request */
+function mat_mail_domain(): string
+{
+    $host = parse_url((string)getenv('APP_URL'), PHP_URL_HOST) ?: ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    $host = preg_replace('/^www\./', '', strtolower(preg_replace('/[^A-Za-z0-9.-]/', '', $host)));
+    return $host ?: 'localhost';
+}
+
+/**
+ * Minimal SMTP client (AUTH LOGIN over SSL on 465, STARTTLS on 587, or plain for local testing).
+ * .env: SMTP_HOST, SMTP_PORT (465), SMTP_SECURE (ssl|tls|none), SMTP_USER, SMTP_PASS
+ */
+function mat_smtp_send(string $from, string $to, array $headers, string $body): string
+{
+    $host   = (string)getenv('SMTP_HOST');
+    $secure = strtolower((string)(getenv('SMTP_SECURE') ?: 'ssl'));
+    $port   = (int)(getenv('SMTP_PORT') ?: ($secure === 'ssl' ? 465 : 587));
+    $user   = (string)getenv('SMTP_USER');
+    $pass   = (string)getenv('SMTP_PASS');
+
+    $remote = ($secure === 'ssl' ? 'ssl://' : 'tcp://') . $host . ':' . $port;
+    $fp = @stream_socket_client($remote, $errno, $errstr, 15);
+    if (!$fp) return "cannot connect to {$host}:{$port} ({$errstr})";
+    stream_set_timeout($fp, 15);
+
+    $read = function () use ($fp): array {
+        $data = '';
+        while (($line = fgets($fp, 1024)) !== false) {
+            $data .= $line;
+            if (strlen($line) < 4 || $line[3] !== '-') break;
+        }
+        return [(int)substr($data, 0, 3), trim($data)];
+    };
+    $cmd = function (string $c, array $ok, ?string $label = null) use ($fp, $read): ?string {
+        fwrite($fp, $c . "\r\n");
+        [$code, $msg] = $read();
+        if (in_array($code, $ok, true)) return null;
+        return ($label ?? strtok($c, ' :')) . " rejected: {$msg}";
+    };
+
+    $err = null;
+    try {
+        [$code, $msg] = $read();
+        if ($code !== 220) return "bad greeting: {$msg}";
+        $ehlo = 'EHLO ' . mat_mail_domain();
+        $err = $cmd($ehlo, [250]);
+        if (!$err && $secure === 'tls') {
+            $err = $cmd('STARTTLS', [220]);
+            if (!$err && !stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) $err = 'STARTTLS handshake failed';
+            if (!$err) $err = $cmd($ehlo, [250]);
+        }
+        if (!$err && $user !== '') {
+            $err = $cmd('AUTH LOGIN', [334])
+                ?? $cmd(base64_encode($user), [334], 'username')
+                ?? $cmd(base64_encode($pass), [235], 'password');
+            if ($err) $err = 'login failed (check SMTP_USER / SMTP_PASS): ' . $err;
+        }
+        $err = $err ?? $cmd("MAIL FROM:<{$from}>", [250])
+                    ?? $cmd("RCPT TO:<{$to}>", [250, 251])
+                    ?? $cmd('DATA', [354]);
+        if (!$err) {
+            $msg = implode("\r\n", $headers) . "\r\n\r\n" . $body;
+            $msg = preg_replace('/^\./m', '..', $msg); // dot-stuffing
+            $err = $cmd(rtrim($msg, "\r\n") . "\r\n.", [250], 'message');
+        }
+        fwrite($fp, "QUIT\r\n");
+    } finally {
+        fclose($fp);
+    }
+    return $err ?? '';
 }
 
 /**
@@ -46,11 +144,25 @@ function mat_request_recovery(PDO $pdo, string $login): void
     $st->execute([':u' => $login, ':e' => $login]);
     $users = $st->fetchAll();
 
+    if (!$users) {
+        // Record why nothing was sent (visible in the Activity Log / mat_audit_log), without telling the visitor
+        $chk = $pdo->prepare("SELECT id, is_active, email FROM mat_users WHERE username = :u");
+        $chk->execute([':u' => $login]);
+        if ($row = $chk->fetch()) {
+            $why = !(int)$row['is_active'] ? 'account is disabled' : 'account has no email address';
+            mat_audit($pdo, (int)$row['id'], 'recovery_skipped', "Recovery requested but not sent: {$why}");
+        }
+        return;
+    }
+
     foreach ($users as $user) {
         // Don't let someone flood an inbox
         $recent = $pdo->prepare('SELECT COUNT(*) FROM mat_password_resets WHERE user_id = :id AND created_at > :t');
         $recent->execute([':id' => $user['id'], ':t' => date('Y-m-d H:i:s', time() - MAT_RESET_COOLDOWN * 60)]);
-        if ((int)$recent->fetchColumn() > 0) continue;
+        if ((int)$recent->fetchColumn() > 0) {
+            mat_audit($pdo, (int)$user['id'], 'recovery_skipped', 'Recovery requested again within ' . MAT_RESET_COOLDOWN . ' minutes; not resent');
+            continue;
+        }
 
         // Only the newest link works
         $pdo->prepare('UPDATE mat_password_resets SET used_at = :t WHERE user_id = :id AND used_at IS NULL')
@@ -72,8 +184,14 @@ function mat_request_recovery(PDO $pdo, string $login): void
               . "{$link}\n\n"
               . "If you remember your password, sign in as usual at " . mat_public_url() . "/login.php and ignore this email.\n"
               . "If you didn't ask for this, you can ignore this email. Your password has not changed.\n";
-        mat_send_mail($user['email'], 'Your SGIR Materials username and password reset', $body);
-        mat_audit($pdo, (int)$user['id'], 'recovery_request', 'Username reminder / reset link emailed');
+        $err = mat_send_mail($user['email'], 'Your SGIR Materials username and password reset', $body);
+        if ($err === '') {
+            mat_audit($pdo, (int)$user['id'], 'recovery_request', 'Username reminder / reset link emailed via ' . (getenv('SMTP_HOST') ? 'SMTP' : 'PHP mail()'));
+        } else {
+            // Free the cooldown so the user can retry once mail is fixed
+            $pdo->prepare('DELETE FROM mat_password_resets WHERE token_hash = :h')->execute([':h' => hash('sha256', $token)]);
+            mat_audit($pdo, (int)$user['id'], 'recovery_mail_failed', 'Reset email NOT sent: ' . $err);
+        }
     }
 }
 
