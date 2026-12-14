@@ -113,6 +113,9 @@ ul { margin: 0; }
 
 .role-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .75rem; font-weight: 600; background: var(--navy-100); color: var(--navy-700); white-space: nowrap; }
 .role-admin { background: #ffe9d4; color: #9a4a07; }
+.role-superadmin { background: #efe3ff; color: #5b21b6; }
+.impersonation-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; padding: 10px 20px; background: #5b21b6; color: #fff; font-size: .9rem; }
+.impersonation-bar .btn { background: #fff; color: #5b21b6; font-weight: 600; }
 .role-storekeeper { background: var(--in-bg); color: var(--in); }
 
 /* ── Alerts ────────────────────────────────────────────────── */

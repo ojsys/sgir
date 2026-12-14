@@ -4,7 +4,7 @@
  * SGIR Item Master as the opening stock. Safe to run repeatedly.
  */
 
-const MAT_SCHEMA_VERSION = 2;
+const MAT_SCHEMA_VERSION = 3;
 
 const MAT_DEFAULT_CATEGORIES = [
     ['SA', 'Stationery & Office Supplies',      1],
@@ -160,6 +160,21 @@ function mat_upgrade_schema(PDO $pdo, int $from): void
             created_at $dt NOT NULL
         )$tail");
         try { $pdo->exec('CREATE INDEX idx_mat_reset_user ON mat_password_resets (user_id)'); } catch (Throwable $e) {}
+    }
+
+    if ($from < 3) {
+        // Which superadmin really recorded a movement while signed in as someone else
+        try { $pdo->exec("ALTER TABLE mat_transactions ADD COLUMN impersonator_id $fk NULL"); } catch (Throwable $e) { /* exists */ }
+
+        // Super Administrator role: promote the original (oldest active) administrator so someone holds it
+        $has = (int)$pdo->query("SELECT COUNT(*) FROM mat_users WHERE role = 'superadmin'")->fetchColumn();
+        if (!$has) {
+            $id = $pdo->query("SELECT id FROM mat_users WHERE role = 'admin' AND is_active = 1 ORDER BY id LIMIT 1")->fetchColumn();
+            if ($id) {
+                $pdo->prepare("UPDATE mat_users SET role = 'superadmin' WHERE id = :id")->execute([':id' => $id]);
+                mat_audit($pdo, (int)$id, 'user_edit', 'Promoted to Super Administrator during upgrade (oldest active administrator)');
+            }
+        }
     }
 
     $pdo->prepare('UPDATE mat_meta SET v = :v WHERE k = :k')

@@ -36,8 +36,8 @@ if ($what === 'items') {
 } else {
     [$where, $params] = mat_txn_filters($_GET);
     $st = $pdo->prepare(
-        "SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name
-         FROM mat_transactions t JOIN mat_items i ON i.id = t.item_id LEFT JOIN mat_users u ON u.id = t.user_id
+        "SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name, iu.full_name AS via_name
+         FROM mat_transactions t JOIN mat_items i ON i.id = t.item_id LEFT JOIN mat_users u ON u.id = t.user_id LEFT JOIN mat_users iu ON iu.id = t.impersonator_id
          $where ORDER BY t.txn_date DESC, t.id DESC"
     );
     $st->execute($params);
@@ -48,7 +48,7 @@ if ($what === 'items') {
         fputcsv($out, array_map($cell, [
             $r['txn_date'], $r['batch'], $r['code'], $r['description'], $types[$r['txn_type']] ?? $r['txn_type'],
             mat_reason_label($r['reason']), qty($r['quantity']), $r['unit'], qty($r['balance_after']),
-            $r['party'], $r['department'], $r['reference'], $r['authorized_by'], $r['notes'], $r['user_name'], $r['created_at'],
+            $r['party'], $r['department'], $r['reference'], $r['authorized_by'], $r['notes'], mat_recorded_by($r, ''), $r['created_at'],
         ]));
     }
 }

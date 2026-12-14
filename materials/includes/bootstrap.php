@@ -17,7 +17,8 @@ define('MAT_URL', BASE_URL . '/materials');
 
 /** Roles: key => [label, description] */
 const MAT_ROLES = [
-    'admin'      => ['Administrator',     'Full access, including users, categories and imports'],
+    'superadmin' => ['Super Administrator', 'Complete control: manages every account, including administrators, and can sign in as other users'],
+    'admin'      => ['Administrator',     'Full access, including categories, imports and Warehouse Manager / View Only accounts'],
     'storekeeper'=> ['Warehouse Manager', 'Receive and issue stock, create and edit items'],
     'viewer'     => ['View Only',         'Can view stock levels, item history and reports'],
 ];
@@ -74,14 +75,46 @@ function mat_role(): string
     return mat_user()['role'] ?? '';
 }
 
+/** Higher number = more access */
+function mat_role_rank(string $role): int
+{
+    return ['superadmin' => 3, 'admin' => 2, 'storekeeper' => 1, 'viewer' => 0][$role] ?? -1;
+}
+
 function mat_can_edit(): bool
 {
-    return in_array(mat_role(), ['admin', 'storekeeper'], true);
+    return mat_role_rank(mat_role()) >= 1;
 }
 
 function mat_is_admin(): bool
 {
-    return mat_role() === 'admin';
+    return mat_role_rank(mat_role()) >= 2;
+}
+
+function mat_is_superadmin(): bool
+{
+    return mat_role() === 'superadmin';
+}
+
+/** Can $actor edit, disable, delete or reset the password of $target? */
+function mat_can_manage(array $actor, array $target): bool
+{
+    if ($actor['role'] === 'superadmin' || (int)$actor['id'] === (int)$target['id']) return true;
+    return $actor['role'] === 'admin' && mat_role_rank($target['role']) < mat_role_rank('admin');
+}
+
+/** Roles $actor may give to someone */
+function mat_assignable_roles(array $actor): array
+{
+    if ($actor['role'] === 'superadmin') return MAT_ROLES;
+    return array_filter(MAT_ROLES, fn($k) => mat_role_rank($k) < mat_role_rank('admin'), ARRAY_FILTER_USE_KEY);
+}
+
+/** The superadmin who is signed in as someone else right now, or null */
+function mat_impersonator(): ?array
+{
+    mat_session();
+    return $_SESSION['mat_impersonator'] ?? null;
 }
 
 function mat_require_login(): array
@@ -96,8 +129,21 @@ function mat_require_login(): array
     $st->execute([':id' => $u['id']]);
     $row = $st->fetch();
     if (!$row || !(int)$row['is_active']) {
+        if (mat_impersonator()) {
+            mat_stop_impersonating('The account you were signed in as is no longer active.');
+            mat_redirect(MAT_URL . '/admin/users.php');
+        }
         mat_logout();
         mat_redirect(MAT_URL . '/login.php?disabled=1');
+    }
+    // While impersonating, the real superadmin must still be an active superadmin
+    if ($imp = mat_impersonator()) {
+        $st->execute([':id' => $imp['id']]);
+        $real = $st->fetch();
+        if (!$real || !(int)$real['is_active'] || $real['role'] !== 'superadmin') {
+            mat_logout();
+            mat_redirect(MAT_URL . '/login.php?disabled=1');
+        }
     }
     $_SESSION['mat_user'] = $row;
     return $row;
@@ -131,6 +177,36 @@ function mat_login(array $user): void
         'id' => (int)$user['id'], 'username' => $user['username'], 'full_name' => $user['full_name'],
         'job_title' => $user['job_title'], 'role' => $user['role'], 'is_active' => 1,
     ];
+}
+
+/** Superadmin signs in as $target; the superadmin's identity is kept for the way back */
+function mat_start_impersonating(PDO $pdo, array $super, array $target): void
+{
+    mat_audit($pdo, (int)$super['id'], 'impersonate_start', "Signed in as {$target['username']} ({$target['role']})");
+    $flashes = $_SESSION['mat_flash'] ?? [];
+    mat_login($target);
+    $_SESSION['mat_impersonator'] = ['id' => (int)$super['id'], 'username' => $super['username'], 'full_name' => $super['full_name']];
+    $_SESSION['mat_flash'] = $flashes;
+}
+
+/** End impersonation and become the superadmin again */
+function mat_stop_impersonating(string $message = ''): void
+{
+    global $pdo;
+    $imp = mat_impersonator();
+    if (!$imp) return;
+    $as = mat_user()['username'] ?? '?';
+    $st = $pdo->prepare('SELECT * FROM mat_users WHERE id = :id AND is_active = 1 AND role = :r');
+    $st->execute([':id' => $imp['id'], ':r' => 'superadmin']);
+    $super = $st->fetch();
+    unset($_SESSION['mat_impersonator']);
+    if (!$super) {
+        mat_logout();
+        mat_redirect(MAT_URL . '/login.php?disabled=1');
+    }
+    mat_login($super);
+    mat_audit($pdo, (int)$super['id'], 'impersonate_stop', "Returned from {$as}");
+    mat_flash('success', $message !== '' ? $message : "You're back on your own account.");
 }
 
 function mat_logout(): void
@@ -298,8 +374,8 @@ function mat_move_stock(PDO $pdo, int $itemId, string $direction, float $amount,
 
         $ins = $pdo->prepare(
             'INSERT INTO mat_transactions
-             (batch, item_id, txn_type, reason, quantity, balance_after, party, department, reference, authorized_by, notes, txn_date, user_id, created_at)
-             VALUES (:batch, :item, :type, :reason, :qty, :bal, :party, :dept, :ref, :auth, :notes, :tdate, :uid, :ts)'
+             (batch, item_id, txn_type, reason, quantity, balance_after, party, department, reference, authorized_by, notes, txn_date, user_id, impersonator_id, created_at)
+             VALUES (:batch, :item, :type, :reason, :qty, :bal, :party, :dept, :ref, :auth, :notes, :tdate, :uid, :imp, :ts)'
         );
         $ins->execute([
             ':batch'  => $meta['batch'] ?? '',
@@ -315,6 +391,7 @@ function mat_move_stock(PDO $pdo, int $itemId, string $direction, float $amount,
             ':notes'  => mb_substr(trim($meta['notes'] ?? ''), 0, 1000),
             ':tdate'  => $meta['txn_date'] ?? date('Y-m-d'),
             ':uid'    => $user['id'],
+            ':imp'    => mat_impersonator()['id'] ?? null,
             ':ts'     => mat_now(),
         ]);
         if ($ownTxn) $pdo->commit();
@@ -328,6 +405,14 @@ function mat_move_stock(PDO $pdo, int $itemId, string $direction, float $amount,
     return [true, sprintf('%s %s %s — %s. New balance: %s.', $verb, $shown, $item['unit'], $item['code'], qty($before + $change))];
 }
 
+/** "Recorded by" text; notes when a Super Administrator recorded it while signed in as that person */
+function mat_recorded_by(array $t, string $fallback): string
+{
+    $name = $t['user_name'] ?? null;
+    if ($name === null || $name === '') return $fallback;
+    return !empty($t['via_name']) ? "{$name} (by {$t['via_name']}, signed in as them)" : $name;
+}
+
 /** Short unique reference for one receipt / issue slip, e.g. IS-261119-4F2A */
 function mat_new_batch(string $direction): string
 {
@@ -339,6 +424,11 @@ function mat_new_batch(string $direction): string
 function mat_audit(PDO $pdo, ?int $userId, string $action, string $details = ''): void
 {
     try {
+        // Actions taken while impersonating name the superadmin who really did them
+        $imp = mat_impersonator();
+        if ($imp && $userId !== $imp['id'] && !str_starts_with($action, 'impersonate_')) {
+            $details .= " [done by {$imp['full_name']} ({$imp['username']}) while signed in as this user]";
+        }
         $pdo->prepare('INSERT INTO mat_audit_log (user_id, action, details, created_at) VALUES (:u, :a, :d, :t)')
             ->execute([':u' => $userId, ':a' => $action, ':d' => mb_substr($details, 0, 500), ':t' => mat_now()]);
     } catch (Throwable $ex) {

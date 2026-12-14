@@ -12,6 +12,19 @@ users. It only shares the `.env` database settings.
    as soon as one account exists, so do this right after deploying.
 4. Go to **Users & Access** and add warehouse managers, toolpushers and other staff.
 
+Super Administrator notes:
+- On upgrade, the oldest active Administrator is promoted to Super Administrator. New installs create one on first run.
+  At least one active Super Administrator must always remain.
+- **Sign in as** (Users & Access) lets you see and use the system as that person. A banner shows who you're
+  signed in as, with **Return to my account**. Stock movements and changes made this way are labelled with your
+  name ("by …, signed in as them"), and the start and end are in the Activity Log.
+
+## Adding people
+- With an email address, the new person gets a welcome email with their username and a link to set their own
+  password (valid 3 days). The temporary password is then optional. **Resend welcome email** is on their Edit panel.
+- Anyone with an email address can sign in with either their username or their email. Each email can belong to
+  only one account.
+
 ## Forgotten username or password
 - **Forgot username or password?** on the sign-in page emails the account's username and a one-time
   reset link (valid 60 minutes) to the address on file. Users can enter either their username or their email.
@@ -27,7 +40,8 @@ users. It only shares the `.env` database settings.
 ## Access levels
 | Role | Can do |
 |---|---|
-| Administrator | Everything, plus users, categories, Excel import and the activity log |
+| Super Administrator | Everything an Administrator can do, plus complete control of all accounts (including Administrators and other Super Administrators) and **Sign in as** any other user |
+| Administrator | Everything, plus categories, Excel import, the activity log, and Warehouse Manager / View Only accounts |
 | Warehouse Manager | Receive and issue stock, stock-count corrections, create and edit items |
 | View Only | See stock levels, item history, vouchers and exports (for toolpushers, rig managers and others) |
 

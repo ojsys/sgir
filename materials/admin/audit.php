@@ -18,6 +18,10 @@ $labels = [
     'user_disable' => 'Disabled user', 'user_enable' => 'Enabled user', 'user_delete' => 'Deleted user',
     'password_change' => 'Changed own password', 'item_create' => 'Created item', 'item_edit' => 'Edited item',
     'item_archive' => 'Archived item', 'item_restore' => 'Restored item', 'import' => 'Imported spreadsheet',
+    'impersonate_start' => 'Signed in as another user', 'impersonate_stop' => 'Returned to own account',
+    'welcome_sent' => 'Sent welcome email', 'welcome_mail_failed' => 'Welcome email failed', 'email_change' => 'Changed own email',
+    'recovery_request' => 'Recovery email sent', 'recovery_mail_failed' => 'Recovery email failed', 'recovery_skipped' => 'Recovery not sent',
+    'password_reset' => 'Reset password by email link',
     'category_add' => 'Added category', 'category_edit' => 'Edited category', 'category_delete' => 'Deleted category',
 ];
 

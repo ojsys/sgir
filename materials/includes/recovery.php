@@ -10,6 +10,7 @@
 
 const MAT_RESET_TTL      = 60; // minutes a reset link stays valid
 const MAT_RESET_COOLDOWN = 2;  // minutes between emails to the same account
+const MAT_WELCOME_TTL    = 72 * 60; // minutes a new user's "set your password" link stays valid
 
 /** Absolute URL of the Materials module, preferring the configured APP_URL */
 function mat_public_url(): string
@@ -164,22 +165,13 @@ function mat_request_recovery(PDO $pdo, string $login): void
             continue;
         }
 
-        // Only the newest link works
-        $pdo->prepare('UPDATE mat_password_resets SET used_at = :t WHERE user_id = :id AND used_at IS NULL')
-            ->execute([':t' => mat_now(), ':id' => $user['id']]);
-
-        $token = bin2hex(random_bytes(32));
-        $pdo->prepare('INSERT INTO mat_password_resets (user_id, token_hash, expires_at, ip, created_at)
-                       VALUES (:id, :h, :x, :ip, :t)')
-            ->execute([':id' => $user['id'], ':h' => hash('sha256', $token),
-                       ':x' => date('Y-m-d H:i:s', time() + MAT_RESET_TTL * 60),
-                       ':ip' => substr($_SERVER['REMOTE_ADDR'] ?? '', 0, 45), ':t' => mat_now()]);
-
-        $link = mat_public_url() . '/reset.php?token=' . $token;
-        $ttl  = MAT_RESET_TTL;
+        $token = mat_issue_reset_token($pdo, (int)$user['id'], MAT_RESET_TTL);
+        $link  = mat_public_url() . '/reset.php?token=' . $token;
+        $ttl   = MAT_RESET_TTL;
         $body = "Hello {$user['full_name']},\n\n"
               . "Someone asked to recover the SGIR Materials account linked to this email address.\n\n"
-              . "Your username is: {$user['username']}\n\n"
+              . "Your username is: {$user['username']}\n"
+              . "(You can also sign in with this email address instead of your username.)\n\n"
               . "If you've forgotten your password, use this link to choose a new one. It works once and expires in {$ttl} minutes:\n"
               . "{$link}\n\n"
               . "If you remember your password, sign in as usual at " . mat_public_url() . "/login.php and ignore this email.\n"
@@ -193,6 +185,58 @@ function mat_request_recovery(PDO $pdo, string $login): void
             mat_audit($pdo, (int)$user['id'], 'recovery_mail_failed', 'Reset email NOT sent: ' . $err);
         }
     }
+}
+
+/** Create a one-time password link for a user, cancelling any older ones. Returns the raw token. */
+function mat_issue_reset_token(PDO $pdo, int $userId, int $ttlMinutes): string
+{
+    $pdo->prepare('UPDATE mat_password_resets SET used_at = :t WHERE user_id = :id AND used_at IS NULL')
+        ->execute([':t' => mat_now(), ':id' => $userId]);
+    $token = bin2hex(random_bytes(32));
+    $pdo->prepare('INSERT INTO mat_password_resets (user_id, token_hash, expires_at, ip, created_at)
+                   VALUES (:id, :h, :x, :ip, :t)')
+        ->execute([':id' => $userId, ':h' => hash('sha256', $token),
+                   ':x' => date('Y-m-d H:i:s', time() + $ttlMinutes * 60),
+                   ':ip' => substr($_SERVER['REMOTE_ADDR'] ?? '', 0, 45), ':t' => mat_now()]);
+    return $token;
+}
+
+/**
+ * Email a newly added user their username, sign-in address and a link to set their own password.
+ * Returns '' on success or the mail error.
+ */
+function mat_send_welcome(PDO $pdo, array $user, array $addedBy, bool $hasTempPassword): string
+{
+    $token = mat_issue_reset_token($pdo, (int)$user['id'], MAT_WELCOME_TTL);
+    $link  = mat_public_url() . '/reset.php?token=' . $token . '&welcome=1';
+    $days  = intdiv(MAT_WELCOME_TTL, 60 * 24);
+    $role  = MAT_ROLES[$user['role']][0] ?? $user['role'];
+    $body  = "Hello {$user['full_name']},\n\n"
+           . "{$addedBy['full_name']} has given you access to " . APP_NAME . " Materials, the warehouse and inventory system.\n\n"
+           . "Access level: {$role}\n"
+           . "Username:     {$user['username']}\n"
+           . "You can sign in with your username or with this email address.\n\n"
+           . "Set your password here (the link works once and expires in {$days} days):\n{$link}\n\n"
+           . ($hasTempPassword ? "Your administrator also set a temporary password, which they will give you separately. You can use either.\n\n" : '')
+           . "Sign in at: " . mat_public_url() . "/login.php\n\n"
+           . "If the link has expired, use \"Forgot username or password?\" on the sign-in page.\n";
+    $err = mat_send_mail($user['email'], 'Your ' . APP_NAME . ' Materials account', $body);
+    if ($err !== '') {
+        $pdo->prepare('DELETE FROM mat_password_resets WHERE token_hash = :h')->execute([':h' => hash('sha256', $token)]);
+        mat_audit($pdo, (int)$addedBy['id'], 'welcome_mail_failed', "Welcome email to {$user['username']} NOT sent: {$err}");
+    } else {
+        mat_audit($pdo, (int)$addedBy['id'], 'welcome_sent', "Welcome email sent to {$user['username']}");
+    }
+    return $err;
+}
+
+/** Is this email already used by another account? (case-insensitive) */
+function mat_email_taken(PDO $pdo, string $email, int $exceptId = 0): bool
+{
+    if ($email === '') return false;
+    $st = $pdo->prepare('SELECT COUNT(*) FROM mat_users WHERE LOWER(email) = LOWER(:e) AND id <> :id');
+    $st->execute([':e' => $email, ':id' => $exceptId]);
+    return (int)$st->fetchColumn() > 0;
 }
 
 /** Return the reset row joined with its user if the token is valid, unused, unexpired and the account is active */

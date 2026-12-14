@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/recovery.php';
 require_once __DIR__ . '/includes/layout.php';
 
 $user = mat_require_login();
@@ -14,6 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'email
     $newEmail = trim($_POST['email'] ?? '');
     if (!mat_check_csrf()) $emailErrors[] = 'Your session expired. Please try again.';
     elseif ($newEmail !== '' && !filter_var($newEmail, FILTER_VALIDATE_EMAIL)) $emailErrors[] = 'Email address looks incorrect.';
+    elseif (mat_email_taken($pdo, $newEmail, (int)$user['id'])) $emailErrors[] = 'That email address is already used by another account.';
     else {
         $pdo->prepare('UPDATE mat_users SET email = :e WHERE id = :id')->execute([':e' => $newEmail, ':id' => $user['id']]);
         mat_audit($pdo, (int)$user['id'], 'email_change', $newEmail === '' ? 'Removed own email' : 'Changed own email');
@@ -56,7 +58,7 @@ mat_header('My account', 'account');
 
 <form method="post" class="card form narrow">
   <h3>Recovery email</h3>
-  <p class="muted small">If you forget your username or password, a reminder and reset link are sent here.<?= $email === '' ? ' <strong>Without one, only an administrator can get you back in.</strong>' : '' ?></p>
+  <p class="muted small">You can sign in with this address, and if you forget your username or password, a reminder and reset link are sent here.<?= $email === '' ? ' <strong>Without one, only an administrator can get you back in.</strong>' : '' ?></p>
   <?php if ($emailErrors): ?><div class="alert alert-error"><?= e(implode(' ', $emailErrors)) ?></div><?php endif; ?>
   <?= mat_csrf_field() ?>
   <input type="hidden" name="action" value="email">

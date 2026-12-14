@@ -8,7 +8,7 @@ mat_require_login();
 
 $perPage = 50;
 $page = max(1, (int)($_GET['page'] ?? 1));
-$base = "FROM mat_transactions t JOIN mat_items i ON i.id = t.item_id LEFT JOIN mat_users u ON u.id = t.user_id $where";
+$base = "FROM mat_transactions t JOIN mat_items i ON i.id = t.item_id LEFT JOIN mat_users u ON u.id = t.user_id LEFT JOIN mat_users iu ON iu.id = t.impersonator_id $where";
 
 $cnt = $pdo->prepare("SELECT COUNT(*) $base");
 $cnt->execute($params);
@@ -16,7 +16,7 @@ $total = (int)$cnt->fetchColumn();
 $page = min($page, max(1, (int)ceil($total / $perPage)));
 $offset = ($page - 1) * $perPage;
 
-$st = $pdo->prepare("SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name $base ORDER BY t.txn_date DESC, t.id DESC LIMIT $perPage OFFSET $offset");
+$st = $pdo->prepare("SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name, iu.full_name AS via_name $base ORDER BY t.txn_date DESC, t.id DESC LIMIT $perPage OFFSET $offset");
 $st->execute($params);
 $rows = $st->fetchAll();
 
@@ -91,7 +91,7 @@ mat_header('Movement History', 'transactions');
         </td>
         <td class="num <?= $t['quantity'] < 0 ? 'txt-out' : 'txt-in' ?>" data-label="Qty"><strong><?= $t['quantity'] > 0 ? '+' : '' ?><?= qty($t['quantity']) ?></strong> <span class="muted small"><?= e($t['unit']) ?></span></td>
         <td class="num hide-sm" data-label="Balance"><?= qty($t['balance_after']) ?></td>
-        <td class="hide-sm muted small" data-label="By"><?= e($t['user_name'] ?? 'System') ?><div><?= mat_date($t['created_at']) ?></div></td>
+        <td class="hide-sm muted small" data-label="By"><?= e(mat_recorded_by($t, 'System')) ?><div><?= mat_date($t['created_at']) ?></div></td>
       </tr>
     <?php endforeach; ?>
     </tbody>

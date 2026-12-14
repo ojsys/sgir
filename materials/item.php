@@ -30,8 +30,8 @@ $cnt->execute([':id' => $id]);
 $total = (int)$cnt->fetchColumn();
 $offset = ($page - 1) * $perPage;
 $h = $pdo->prepare(
-    "SELECT t.*, u.full_name AS user_name FROM mat_transactions t
-     LEFT JOIN mat_users u ON u.id = t.user_id
+    "SELECT t.*, u.full_name AS user_name, iu.full_name AS via_name FROM mat_transactions t
+     LEFT JOIN mat_users u ON u.id = t.user_id LEFT JOIN mat_users iu ON iu.id = t.impersonator_id
      WHERE t.item_id = :id ORDER BY t.txn_date DESC, t.id DESC LIMIT $perPage OFFSET $offset"
 );
 $h->execute([':id' => $id]);
@@ -103,7 +103,7 @@ mat_header($item['code'], 'items');
         </td>
         <td class="num <?= $t['quantity'] < 0 ? 'txt-out' : 'txt-in' ?>" data-label="Qty"><strong><?= $t['quantity'] > 0 ? '+' : '' ?><?= qty($t['quantity']) ?></strong></td>
         <td class="num" data-label="Balance"><?= qty($t['balance_after']) ?></td>
-        <td class="hide-sm muted small" data-label="By"><?= e($t['user_name'] ?? 'System') ?></td>
+        <td class="hide-sm muted small" data-label="By"><?= e(mat_recorded_by($t, 'System')) ?></td>
       </tr>
     <?php endforeach; ?>
     </tbody>

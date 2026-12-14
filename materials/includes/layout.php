@@ -34,7 +34,7 @@ function mat_header(string $title, string $active = ''): void
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="<?= MAT_URL ?>/assets/materials.css?v=1">
+<link rel="stylesheet" href="<?= MAT_URL ?>/assets/materials.css?v=2">
 </head>
 <body>
 <?php if ($u): ?>
@@ -74,6 +74,13 @@ function mat_header(string $title, string $active = ''): void
       <h1><?= e($title) ?></h1>
       <span class="role-pill role-<?= e($u['role']) ?>"><?= e($roleLabel) ?></span>
     </header>
+    <?php if ($imp = mat_impersonator()): ?>
+      <form method="post" action="<?= MAT_URL ?>/impersonate.php" class="impersonation-bar" role="status">
+        <span>You are signed in as <strong><?= e($u['full_name']) ?></strong> (<?= e($roleLabel) ?>). Everything you do is recorded under your own name, <?= e($imp['full_name']) ?>.</span>
+        <?= mat_csrf_field() ?>
+        <button class="btn btn-sm" name="action" value="stop">Return to my account</button>
+      </form>
+    <?php endif; ?>
     <div class="content">
       <?php foreach (mat_take_flashes() as [$type, $msg]): ?>
         <div class="alert alert-<?= e($type) ?>" role="status"><?= e($msg) ?></div>

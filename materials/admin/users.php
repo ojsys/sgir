@@ -1,5 +1,6 @@
 <?php
 require_once dirname(__DIR__) . '/includes/bootstrap.php';
+require_once dirname(__DIR__) . '/includes/recovery.php';
 require_once dirname(__DIR__) . '/includes/layout.php';
 
 $me = mat_require_admin();
@@ -13,7 +14,9 @@ const MAT_JOB_TITLES = [
 $errors = [];
 $editId = (int)($_GET['edit'] ?? 0);
 
-$activeAdmins = fn() => (int)$pdo->query("SELECT COUNT(*) FROM mat_users WHERE role = 'admin' AND is_active = 1")->fetchColumn();
+$activeSupers = fn() => (int)$pdo->query("SELECT COUNT(*) FROM mat_users WHERE role = 'superadmin' AND is_active = 1")->fetchColumn();
+$isLastSuper  = fn(array $t) => $t['role'] === 'superadmin' && (int)$t['is_active'] && $activeSupers() <= 1;
+$roles        = mat_assignable_roles($me);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
@@ -27,6 +30,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (!mat_check_csrf()) {
         $errors[] = 'Your session expired. Please try again.';
+    } elseif ($target && !mat_can_manage($me, $target)) {
+        $errors[] = 'Only a Super Administrator can change ' . (MAT_ROLES[$target['role']][0] ?? 'that') . ' accounts.';
+    } elseif ($action === 'impersonate') {
+        if (!mat_is_superadmin()) $errors[] = 'Only a Super Administrator can sign in as another user.';
+        elseif (!$target) $errors[] = 'User not found.';
+        elseif ($uid === (int)$me['id']) $errors[] = 'You are already signed in as yourself.';
+        elseif ($target['role'] === 'superadmin') $errors[] = 'You cannot sign in as another Super Administrator.';
+        elseif (!(int)$target['is_active']) $errors[] = 'Enable the account before signing in as it.';
+        else {
+            mat_start_impersonating($pdo, $me, $target);
+            mat_flash('success', "You are now signed in as {$target['full_name']}. Use “Return to my account” at the top to switch back.");
+            mat_redirect(MAT_URL . '/index.php');
+        }
     } elseif ($action === 'add' || $action === 'edit') {
         $d = [
             'full_name' => trim($_POST['full_name'] ?? ''),
@@ -40,12 +56,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'edit' && !$target) $errors[] = 'User not found.';
         if ($d['full_name'] === '') $errors[] = 'Full name is required.';
         if (!preg_match('/^[A-Za-z0-9._-]{3,60}$/', $d['username'])) $errors[] = 'Username must be 3–60 characters: letters, numbers, dot, dash or underscore.';
-        if (!array_key_exists($d['role'], MAT_ROLES)) $errors[] = 'Choose an access level.';
+        $keepsRole = $action === 'edit' && $target && $target['role'] === $d['role'];
+        if (!$keepsRole && !array_key_exists($d['role'], $roles)) $errors[] = 'Choose an access level you are allowed to give.';
         if ($d['email'] !== '' && !filter_var($d['email'], FILTER_VALIDATE_EMAIL)) $errors[] = 'Email address looks incorrect.';
-        if ($action === 'add' && strlen($pw) < 8) $errors[] = 'Temporary password must be at least 8 characters.';
-        if ($action === 'edit' && $target && $target['role'] === 'admin' && $d['role'] !== 'admin') {
-            if ($uid === (int)$me['id']) $errors[] = 'You cannot remove your own administrator access.';
-            elseif ($activeAdmins() <= 1) $errors[] = 'At least one active administrator is required.';
+        elseif (mat_email_taken($pdo, $d['email'], $uid)) $errors[] = 'That email address is already used by another account.';
+        if ($action === 'add') {
+            if ($pw === '' && $d['email'] === '') $errors[] = 'Enter an email address (they will get a link to set their password) or a temporary password.';
+            elseif ($pw !== '' && strlen($pw) < 8) $errors[] = 'Temporary password must be at least 8 characters.';
+        }
+        if ($action === 'edit' && $target && $target['role'] !== $d['role']) {
+            if ($uid === (int)$me['id']) $errors[] = 'You cannot change your own access level.';
+            elseif ($isLastSuper($target)) $errors[] = 'At least one active Super Administrator is required.';
         }
         if (!$errors) {
             $chk = $pdo->prepare('SELECT id FROM mat_users WHERE username = :u AND id <> :id');
@@ -57,9 +78,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('INSERT INTO mat_users (username, full_name, job_title, email, password_hash, role, is_active, created_at)
                                VALUES (:u, :n, :j, :e, :h, :r, 1, :t)')
                     ->execute([':u' => $d['username'], ':n' => $d['full_name'], ':j' => $d['job_title'], ':e' => $d['email'],
-                               ':h' => password_hash($pw, PASSWORD_DEFAULT), ':r' => $d['role'], ':t' => mat_now()]);
+                               // No temporary password: store an unguessable one; they set theirs from the emailed link
+                               ':h' => password_hash($pw !== '' ? $pw : bin2hex(random_bytes(32)), PASSWORD_DEFAULT),
+                               ':r' => $d['role'], ':t' => mat_now()]);
+                $newId = (int)$pdo->lastInsertId();
                 mat_audit($pdo, (int)$me['id'], 'user_add', "{$d['username']} ({$d['role']})");
-                mat_flash('success', "Account created for {$d['full_name']}. Share the username “{$d['username']}” and temporary password with them — they can change it under My account.");
+                if ($d['email'] !== '') {
+                    $err = mat_send_welcome($pdo, $d + ['id' => $newId], $me, $pw !== '');
+                    if ($err === '') {
+                        mat_flash('success', "Account created for {$d['full_name']}. A welcome email with their username and a link to set their password was sent to {$d['email']}.");
+                    } elseif ($pw !== '') {
+                        mat_flash('error', "Account created for {$d['full_name']}, but the welcome email could not be sent ({$err}). Share the username “{$d['username']}” and temporary password with them yourself.");
+                    } else {
+                        mat_flash('error', "Account created for {$d['full_name']}, but the welcome email could not be sent ({$err}). Open Edit and set a temporary password for them, or use “Resend welcome email” once email is working.");
+                    }
+                } else {
+                    mat_flash('success', "Account created for {$d['full_name']}. Share the username “{$d['username']}” and temporary password with them — they can change it under My account.");
+                }
             } else {
                 $pdo->prepare('UPDATE mat_users SET username = :u, full_name = :n, job_title = :j, email = :e, role = :r WHERE id = :id')
                     ->execute([':u' => $d['username'], ':n' => $d['full_name'], ':j' => $d['job_title'], ':e' => $d['email'], ':r' => $d['role'], ':id' => $uid]);
@@ -71,6 +106,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'edit') $editId = $uid;
     } elseif (!$target) {
         $errors[] = 'User not found.';
+    } elseif ($action === 'welcome') {
+        if ($target['email'] === '') $errors[] = 'Add an email address for this person first.';
+        elseif (!(int)$target['is_active']) $errors[] = 'Enable the account first.';
+        elseif (($err = mat_send_welcome($pdo, $target, $me, false)) !== '') $errors[] = "The email could not be sent: {$err}";
+        else {
+            mat_flash('success', "Sent a new welcome email to {$target['email']}. Older set-password links for this account no longer work.");
+            mat_redirect(MAT_URL . '/admin/users.php');
+        }
+        $editId = $uid;
     } elseif ($action === 'reset') {
         $pw = $_POST['new_password'] ?? '';
         if (strlen($pw) < 8) {
@@ -85,7 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } elseif ($action === 'toggle') {
         if ($uid === (int)$me['id']) $errors[] = 'You cannot disable your own account.';
-        elseif ($target['role'] === 'admin' && (int)$target['is_active'] && $activeAdmins() <= 1) $errors[] = 'At least one active administrator is required.';
+        elseif ($isLastSuper($target)) $errors[] = 'At least one active Super Administrator is required.';
         else {
             $pdo->prepare('UPDATE mat_users SET is_active = :a WHERE id = :id')->execute([':a' => (int)$target['is_active'] ? 0 : 1, ':id' => $uid]);
             mat_audit($pdo, (int)$me['id'], (int)$target['is_active'] ? 'user_disable' : 'user_enable', $target['username']);
@@ -97,7 +141,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $used->execute([':id' => $uid]);
         if ($uid === (int)$me['id']) $errors[] = 'You cannot delete your own account.';
         elseif ((int)$used->fetchColumn() > 0) $errors[] = "{$target['full_name']} has recorded stock movements, so the account is kept for the audit trail. Disable it instead.";
-        elseif ($target['role'] === 'admin' && $activeAdmins() <= 1) $errors[] = 'At least one active administrator is required.';
+        elseif ($isLastSuper($target)) $errors[] = 'At least one active Super Administrator is required.';
         else {
             $pdo->prepare('DELETE FROM mat_users WHERE id = :id')->execute([':id' => $uid]);
             mat_audit($pdo, (int)$me['id'], 'user_delete', $target['username']);
@@ -110,11 +154,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $users = $pdo->query(
     "SELECT u.*, (SELECT COUNT(*) FROM mat_transactions t WHERE t.user_id = u.id) AS moves
      FROM mat_users u
-     ORDER BY u.is_active DESC, CASE u.role WHEN 'admin' THEN 0 WHEN 'storekeeper' THEN 1 ELSE 2 END, u.full_name"
+     ORDER BY u.is_active DESC, CASE u.role WHEN 'superadmin' THEN 0 WHEN 'admin' THEN 1 WHEN 'storekeeper' THEN 2 ELSE 3 END, u.full_name"
 )->fetchAll();
 
 $editing = null;
-foreach ($users as $u) if ((int)$u['id'] === $editId) $editing = $u;
+foreach ($users as $u) if ((int)$u['id'] === $editId && mat_can_manage($me, $u)) $editing = $u;
 if ($editing && $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'edit') {
     $editing = array_merge($editing, array_intersect_key($_POST, array_flip(['full_name', 'username', 'job_title', 'email', 'role'])));
 }
@@ -122,9 +166,15 @@ $new = ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'a
 
 mat_header('Users & Access', 'users');
 
-$roleField = function (string $current, string $name = 'role') {
+$roleField = function (string $current, bool $locked = false) use ($roles) {
+    if ($locked) { // own account: show it, can't change it
+        echo '<p class="muted small">Access level: <strong>' . e(MAT_ROLES[$current][0] ?? $current) . '</strong> (you can’t change your own)</p>'
+           . '<input type="hidden" name="role" value="' . e($current) . '">';
+        return;
+    }
+    $name = 'role';
     echo '<fieldset class="role-pick"><legend>Access level</legend>';
-    foreach (MAT_ROLES as $k => [$label, $desc]) {
+    foreach ($roles as $k => [$label, $desc]) {
         echo '<label class="reason"><input type="radio" name="' . $name . '" value="' . e($k) . '"' . ($current === $k ? ' checked' : '') . '>'
            . '<span><strong>' . e($label) . '</strong><small>' . e($desc) . '</small></span></label>';
     }
@@ -153,15 +203,22 @@ $roleField = function (string $current, string $name = 'role') {
           </td>
           <td class="hide-sm muted small" data-label="Last sign-in"><?= mat_date($u['last_login_at']) ?></td>
           <td class="right nowrap" data-label="">
+            <?php if (!mat_can_manage($me, $u)): ?>
+              <span class="muted small">Super Administrator only</span>
+            <?php else: ?>
             <a class="btn btn-ghost btn-sm" href="?edit=<?= (int)$u['id'] ?>#edit">Edit</a>
             <?php if ((int)$u['id'] !== (int)$me['id']): ?>
             <form method="post" class="inline">
               <?= mat_csrf_field() ?><input type="hidden" name="user_id" value="<?= (int)$u['id'] ?>">
+              <?php if (mat_is_superadmin() && $u['role'] !== 'superadmin' && (int)$u['is_active']): ?>
+                <button class="btn btn-ghost btn-sm" name="action" value="impersonate" title="See and use the system exactly as this person does">Sign in as</button>
+              <?php endif; ?>
               <button class="btn btn-ghost btn-sm" name="action" value="toggle"><?= (int)$u['is_active'] ? 'Disable' : 'Enable' ?></button>
               <?php if (!(int)$u['moves']): ?>
                 <button class="btn btn-ghost btn-sm txt-out" name="action" value="delete" data-confirm="Delete the account for <?= e($u['full_name']) ?>?">Delete</button>
               <?php endif; ?>
             </form>
+            <?php endif; ?>
             <?php endif; ?>
           </td>
         </tr>
@@ -180,9 +237,9 @@ $roleField = function (string $current, string $name = 'role') {
       <label class="field"><span>Job title</span><input name="job_title" value="<?= e($editing['job_title']) ?>" list="jobList"></label>
       <div class="grid-2">
         <label class="field"><span>Username</span><input name="username" value="<?= e($editing['username']) ?>" required autocapitalize="none"></label>
-        <label class="field"><span>Email (optional)</span><input type="email" name="email" value="<?= e($editing['email']) ?>"></label>
+        <label class="field"><span>Email (for sign-in and recovery)</span><input type="email" name="email" value="<?= e($editing['email']) ?>"></label>
       </div>
-      <?php $roleField($editing['role']); ?>
+      <?php $roleField($editing['role'], (int)$editing['id'] === (int)$me['id']); ?>
       <div class="form-actions"><button class="btn btn-primary">Save changes</button></div>
     </form>
     <form method="post" class="card form">
@@ -194,6 +251,15 @@ $roleField = function (string $current, string $name = 'role') {
       </label>
       <div class="form-actions"><button class="btn btn-ghost">Reset password</button></div>
     </form>
+    <?php if ($editing['email'] !== '' && (int)$editing['is_active'] && (int)$editing['id'] !== (int)$me['id']): ?>
+    <form method="post" class="card form">
+      <h3>Welcome email</h3>
+      <p class="muted small">Sends <?= e($editing['email']) ?> their username and a new link to set their own password (valid <?= intdiv(MAT_WELCOME_TTL, 1440) ?> days).</p>
+      <?= mat_csrf_field() ?>
+      <input type="hidden" name="action" value="welcome"><input type="hidden" name="user_id" value="<?= (int)$editing['id'] ?>">
+      <div class="form-actions"><button class="btn btn-ghost">Resend welcome email</button></div>
+    </form>
+    <?php endif; ?>
     <?php endif; ?>
 
     <form method="post" class="card form" id="add">
@@ -205,12 +271,13 @@ $roleField = function (string $current, string $name = 'role') {
       <label class="field"><span>Job title</span><input name="job_title" value="<?= e($new['job_title'] ?? '') ?>" list="jobList" placeholder="e.g. Toolpusher"></label>
       <div class="grid-2">
         <label class="field"><span>Username</span><input name="username" value="<?= e($new['username'] ?? '') ?>" required autocapitalize="none" placeholder="e.g. j.okafor"></label>
-        <label class="field"><span>Email (optional)</span><input type="email" name="email" value="<?= e($new['email'] ?? '') ?>"></label>
+        <label class="field"><span>Email</span><input type="email" name="email" value="<?= e($new['email'] ?? '') ?>"></label>
       </div>
-      <label class="field"><span>Temporary password</span>
-        <span class="with-btn"><input type="text" name="password" minlength="8" required autocomplete="off" data-pw><button type="button" class="btn btn-ghost btn-sm" data-gen-pw>Generate</button></span>
+      <p class="muted small">With an email, they get a welcome email with their username and a link to set their own password, and can sign in with the email. Without one, set a temporary password and share it yourself.</p>
+      <label class="field"><span>Temporary password (optional if you entered an email)</span>
+        <span class="with-btn"><input type="text" name="password" minlength="8" autocomplete="off" data-pw><button type="button" class="btn btn-ghost btn-sm" data-gen-pw>Generate</button></span>
       </label>
-      <?php $roleField($new['role'] ?? 'storekeeper'); ?>
+      <?php $roleField(array_key_exists($new['role'] ?? '', $roles) ? $new['role'] : 'storekeeper'); ?>
       <div class="form-actions"><button class="btn btn-primary">＋ Add person</button></div>
     </form>
   </div>

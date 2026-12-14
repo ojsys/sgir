@@ -9,10 +9,10 @@ mat_require_login();
 
 $batch = preg_replace('/[^A-Z0-9-]/', '', strtoupper((string)($_GET['batch'] ?? '')));
 $st = $pdo->prepare(
-    "SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name, u.job_title AS user_title
+    "SELECT t.*, i.code, i.description, i.unit, u.full_name AS user_name, u.job_title AS user_title, iu.full_name AS via_name
      FROM mat_transactions t
      JOIN mat_items i ON i.id = t.item_id
-     LEFT JOIN mat_users u ON u.id = t.user_id
+     LEFT JOIN mat_users u ON u.id = t.user_id LEFT JOIN mat_users iu ON iu.id = t.impersonator_id
      WHERE t.batch = :b AND t.batch <> ''
      ORDER BY t.id"
 );
@@ -58,7 +58,7 @@ mat_header($titles[$h['txn_type']] ?? 'Slip', $h['txn_type'] === 'in' ? 'receive
     <?php if ($h['department']): ?><div><dt>Department</dt><dd><?= e($h['department']) ?></dd></div><?php endif; ?>
     <?php if ($h['reference']): ?><div><dt>Reference</dt><dd><?= e($h['reference']) ?></dd></div><?php endif; ?>
     <?php if ($h['authorized_by']): ?><div><dt>Authorized by</dt><dd><?= e($h['authorized_by']) ?></dd></div><?php endif; ?>
-    <div><dt>Recorded by</dt><dd><?= e($h['user_name'] ?? '—') ?></dd></div>
+    <div><dt>Recorded by</dt><dd><?= e(mat_recorded_by($h, '—')) ?></dd></div>
   </dl>
 
   <table class="table">

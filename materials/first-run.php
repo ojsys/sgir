@@ -36,13 +36,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->prepare('INSERT INTO mat_users (username, full_name, job_title, email, password_hash, role, is_active, created_at)
                        VALUES (:u, :n, :j, :e, :h, :r, 1, :t)')
             ->execute([':u' => $f['username'], ':n' => $f['full_name'], ':j' => $f['job_title'], ':e' => $f['email'],
-                       ':h' => password_hash($pw, PASSWORD_DEFAULT), ':r' => 'admin', ':t' => mat_now()]);
+                       ':h' => password_hash($pw, PASSWORD_DEFAULT), ':r' => 'superadmin', ':t' => mat_now()]);
         $id = (int)$pdo->lastInsertId();
         mat_audit($pdo, $id, 'setup', 'First administrator created: ' . $f['username']);
         $st = $pdo->prepare('SELECT * FROM mat_users WHERE id = :id');
         $st->execute([':id' => $id]);
         mat_login($st->fetch());
-        mat_flash('success', 'Welcome! Your administrator account is ready. Next, add your warehouse managers and toolpushers under Users & Access.');
+        mat_flash('success', 'Welcome! Your Super Administrator account is ready. Next, add your warehouse managers and toolpushers under Users & Access.');
         mat_redirect(MAT_URL . '/index.php');
     }
 }
@@ -54,7 +54,7 @@ mat_header('First-time setup');
     <span class="brand-mark lg">S</span>
     <div>
       <h1>Set up Materials</h1>
-      <p>Create the first administrator account</p>
+      <p>Create the Super Administrator account</p>
     </div>
   </div>
   <p class="muted small">The SGIR Item Master (<?= (int)$pdo->query('SELECT COUNT(*) FROM mat_items')->fetchColumn() ?> items) has been loaded as opening stock.
@@ -70,7 +70,7 @@ mat_header('First-time setup');
       <label class="field"><span>Password</span><input type="password" name="password" minlength="8" required></label>
       <label class="field"><span>Confirm password</span><input type="password" name="password2" minlength="8" required></label>
     </div>
-    <button class="btn btn-primary btn-block btn-lg">Create administrator</button>
+    <button class="btn btn-primary btn-block btn-lg">Create Super Administrator</button>
   </form>
 </div>
 <?php mat_footer();

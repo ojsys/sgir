@@ -12,6 +12,7 @@ header('Referrer-Policy: no-referrer'); // keep the token out of Referer headers
 $token = (string)($_POST['token'] ?? $_GET['token'] ?? '');
 $reset = mat_find_reset($pdo, $token);
 $error = '';
+$welcome = isset($_GET['welcome']) || isset($_POST['welcome']);
 
 if ($reset && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $pw  = $_POST['password'] ?? '';
@@ -35,7 +36,7 @@ mat_header('Reset password');
   <div class="auth-brand">
     <span class="brand-mark lg">S</span>
     <div>
-      <h1>Choose a new password</h1>
+      <h1><?= $welcome ? 'Welcome! Set your password' : 'Choose a new password' ?></h1>
       <p><?= $reset ? 'For username ' . e($reset['username']) : 'Reset link' ?></p>
     </div>
   </div>
@@ -48,6 +49,7 @@ mat_header('Reset password');
     <form method="post" class="form" action="<?= MAT_URL ?>/reset.php">
       <?= mat_csrf_field() ?>
       <input type="hidden" name="token" value="<?= e($token) ?>">
+      <?php if ($welcome): ?><input type="hidden" name="welcome" value="1"><?php endif; ?>
       <input type="text" name="username" value="<?= e($reset['username']) ?>" autocomplete="username" hidden>
       <div class="grid-2">
         <label class="field"><span>New password</span><input type="password" name="password" minlength="8" required autofocus autocomplete="new-password"></label>

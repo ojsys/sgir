@@ -28,12 +28,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!mat_check_csrf()) {
         $error = 'Your session expired. Please try again.';
     } elseif ($username === '' || $password === '') {
-        $error = 'Enter your username and password.';
+        $error = 'Enter your username or email, and your password.';
     } else {
-        $st = $pdo->prepare('SELECT * FROM mat_users WHERE username = :u LIMIT 1');
+        // Usernames can't contain "@", so anything with one is looked up by email
+        if (str_contains($username, '@')) {
+            $st = $pdo->prepare("SELECT * FROM mat_users WHERE email <> '' AND LOWER(email) = LOWER(:u) ORDER BY id");
+        } else {
+            $st = $pdo->prepare('SELECT * FROM mat_users WHERE username = :u');
+        }
         $st->execute([':u' => $username]);
-        $user = $st->fetch();
-        if ($user && password_verify($password, $user['password_hash'])) {
+        $user = null;
+        foreach ($st->fetchAll() as $cand) { // older data may share an email: take the one whose password matches
+            if (password_verify($password, $cand['password_hash'])) { $user = $cand; break; }
+        }
+        if ($user) {
             if (!(int)$user['is_active']) {
                 $error = 'This account has been disabled. Contact the administrator.';
             } else {
@@ -45,7 +53,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } else {
             $_SESSION['mat_fail']++;
-            $error = 'Incorrect username or password.';
+            $error = 'Incorrect username, email or password.';
         }
     }
 }
@@ -69,8 +77,8 @@ mat_header('Sign in');
   <form method="post" class="form" autocomplete="on">
     <?= mat_csrf_field() ?>
     <label class="field">
-      <span>Username</span>
-      <input type="text" name="username" value="<?= e($username) ?>" required autofocus autocapitalize="none">
+      <span>Username or email</span>
+      <input type="text" name="username" value="<?= e($username) ?>" required autofocus autocapitalize="none" autocomplete="username">
     </label>
     <label class="field">
       <span>Password</span>
